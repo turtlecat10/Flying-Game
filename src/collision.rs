@@ -54,6 +54,16 @@ impl GameColliders {
         // intersection_test(&player_pose, &self.player_shape, &obstacle_pose, &self.obstacle_shape).unwrap()
     }
 
+    pub fn check_projectile_hit(&self, proj_pos: Vec2, proj_radius: f32, obs_pos: Vec2, obstacle_size: Vec2,) -> bool {
+        let proj_pose = parry2d::math::Isometry::new(Vector2::new(proj_pos.x, proj_pos.y), 0.0);
+        let proj_shape = Cuboid::new(Vector2::new(proj_radius, proj_radius));
+
+        let obstacle_center = obs_pos + obstacle_size / 2.0;
+        let obstacle_pose = parry2d::math::Isometry::new(Vector2::new(obstacle_center.x, obstacle_center.y), 0.0);
+        let obstacle_shape = Cuboid::new(Vector2::new(obstacle_size.x / 2.0, obstacle_size.y / 2.0));
+        intersection_test(&proj_pose, &proj_shape, &obstacle_pose, &obstacle_shape).unwrap()
+    }
+
     pub fn resolve_walls(&self, player_pos: &mut Vec2, prev_pos: Vec2, player_angle: f32){
         let player_pose = Isometry::new(Vector2::new(player_pos.x, player_pos.y), player_angle);
 
