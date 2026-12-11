@@ -2,12 +2,14 @@ use macroquad::prelude::*;
 use std::f32::consts::*;
 use std::fmt;
 
-
 mod collision;
 use collision::GameColliders;
 
+use crate::GameState::Shop;
+
 #[derive(PartialEq)]
 enum GameState {
+    Paused,
     Playing,
     Shop,
     GameOver,
@@ -37,26 +39,94 @@ struct Projectile {
     asteroid: Vec<u64>,
 }
 
-#[macroquad::main("Space")]
+struct PlayerStats {
+    speed: f32,
+    rotate_speed:f32,
+    bonus_max_damage: f32,
+    bonus_max_speed: f32,
+    bonus_piercing: i32,
+    bonus_bounce: i32,
+}
+
+impl PlayerStats {
+    fn new() -> Self {
+        Self{
+            speed: 400.0,
+            rotate_speed: 3.0,
+            bonus_max_damage: 0.0,
+            bonus_max_speed: 0.0,
+            bonus_piercing: 0,
+            bonus_bounce: 0,
+        }
+    }
+}
+
+struct Upgrade {
+    name: &'static str,
+    cost: i32,
+    base_cost: i32,
+    cost_step: i32,
+    color: Color,
+    apply: fn(&mut PlayerStats),
+}
+
+impl Upgrade {
+    fn new(
+        name: &'static str,
+        base_cost: i32,
+        cost_step: i32,
+        color: Color,
+        apply: fn(&mut PlayerStats),
+    ) -> Self {
+        Self {
+            name,
+            cost: base_cost,
+            base_cost,
+            cost_step,
+            color,
+            apply,
+        }
+    }
+    fn reset(&mut self){
+        self.cost = self.base_cost;
+    }
+}
+
+fn create_upgrades() -> Vec<Upgrade> {
+    vec![
+        Upgrade::new("Thruster Speed (+60)", 5, 3, GREEN, |stats| {stats.speed += 60.0;}),
+        Upgrade::new("Shot Power", 6, 4, YELLOW, |stats| {stats.bonus_max_damage += 0.75; stats.bonus_max_speed += 120.0;}),
+        Upgrade::new("Rotation Speed (+0.5)", 4, 2, RED, |stats| {stats.rotate_speed += 0.5;}),
+        Upgrade::new("Piercing (+1)", 10, 6, SKYBLUE, |stats| {stats.bonus_piercing += 1;}),
+        Upgrade::new("Bounce (+1)", 8, 5, GREEN, |stats| {stats.bonus_bounce += 1;}),
+    ]
+}
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Space".to_owned(),
+        window_resizable: true,
+        ..Default::default()
+    }
+}
+
+#[macroquad::main(window_conf)]
 async fn main() {
+    // prevent_quit();
     let mut uuid: u64 = 0;
     let mut player_pos: Vec2 = vec2(screen_width() / 2.0, screen_height() - 60.0);
     let mut player_angle: f32 = -PI / 2.0;
     let player_size: Vec2 = vec2(40.0, 40.0);
-    let mut player_speed: f32 = 400.0;
-
-    let mut rotate_speed: f32 = 3.0;
-    let mut bonus_max_damage: f32 = 0.0;
-    let mut bonus_max_speed: f32 = 0.0; 
-    let mut bonus_piercing = 0;
-    let mut bonus_bounce = 0;
+    let mut stats = PlayerStats::new();
 
     let obstacle_size: Vec2 = vec2(30.0, 30.0);
-    // let obstacle_speed: f32 = 300.0;
     let asteroid_max_hp: f32 = 3.0;
-
     let mut obstacles: Vec<Asteroid> = Vec::new();
     let mut projectiles: Vec<Projectile> = Vec::new();
+
+    let mut upgrades = create_upgrades();
+    let upgrades_per_page: usize = 3;
+    let mut shop_page: usize = 0;
 
     let mut wave: i32 = 1;
     let mut groups_per_wave: i32 = 3;
@@ -64,12 +134,6 @@ async fn main() {
 
     let mut score: i32 = 0;
     let mut money: i32 = 0;
-
-    let mut speed_cost: i32 = 5;
-    let mut weapon_cost: i32 = 6;
-    let mut rotate_cost: i32 = 4;
-    let mut piercing_cost: i32 = 10;
-    let mut bouncing_cost: i32 = 8;
 
     let add_points = |score: &mut i32, money: &mut i32, pts: i32| {
         *score += pts;
@@ -154,10 +218,38 @@ async fn main() {
     let max_charge_time: f32 = 1.5;
 
     let mut state = GameState::Playing;
-    let colliders = GameColliders::new();
+    let mut last_screen_size = vec2(screen_width(), screen_height());
+    let mut colliders = GameColliders::new();
 
     loop{
+        if is_quit_requested(){
+            std::process::exit(0);
+        }
+
         let delta: f32 = get_frame_time();
+        let current_screen_size = vec2(screen_width(), screen_height());
+
+        if current_screen_size != last_screen_size {
+            colliders = GameColliders::new();
+            player_pos.x = player_pos.x.clamp(20.0, (current_screen_size.x - 20.0).max(20.0));
+            player_pos.y = player_pos.y.clamp(20.0, (current_screen_size.y - 20.0).max(20.0));
+            last_screen_size = current_screen_size;
+        }
+
+        if is_key_pressed(KeyCode::Escape) {
+            match state { 
+                GameState::Playing => {
+                    is_charging = false;
+                    charge_time = 0.0;
+                    state = GameState::Paused;
+                }
+                GameState::Paused => {
+                    state = GameState::Playing;
+                }
+                _ => {}
+            }
+        }
+
 
         let pressing_up = is_key_down(KeyCode::Up)|| is_key_down(KeyCode::W);
         let pressing_down = is_key_down(KeyCode::Down) || is_key_down(KeyCode::S);
@@ -169,19 +261,19 @@ async fn main() {
                 let prev_pos = player_pos;
 
                 if pressing_left {
-                    player_angle -= rotate_speed * delta;
+                    player_angle -= stats.rotate_speed * delta;
                 }
                 if pressing_right {
-                    player_angle += rotate_speed * delta;
+                    player_angle += stats.rotate_speed * delta;
                 }
 
                 let forward = vec2(player_angle.cos(), player_angle.sin());
 
                 if pressing_up {
-                    player_pos += forward * player_speed * delta;
+                    player_pos += forward * stats.speed * delta;
                 }
                 if pressing_down {
-                    player_pos -= forward * player_speed * delta;
+                    player_pos -= forward * stats.speed * delta;
                 }
 
                 colliders.resolve_walls(&mut player_pos, prev_pos, player_angle);
@@ -191,15 +283,12 @@ async fn main() {
                     charge_time = (charge_time + delta).min(max_charge_time);
                 } else if is_charging {
                     let charge_ratio = charge_time / max_charge_time;
-                    let speed = 450.0 + charge_ratio * (650.0 + bonus_max_speed);
-                    let damage = 1.0 + charge_ratio * (3.0 + bonus_max_damage);
-                    let piercing = 1 + bonus_piercing;
-                    let bounce = 0 + bonus_bounce;
+                    let speed = 450.0 + charge_ratio * (650.0 + stats.bonus_max_speed);
+                    let damage = 1.0 + charge_ratio * (3.0 + stats.bonus_max_damage);
+                    let piercing = 1 + stats.bonus_piercing;
+                    let bounce = 0 + stats.bonus_bounce;
                     let radius = 5.0 + charge_ratio * 6.0;
                     let muzzle_pos = player_pos + forward * (player_size.x / 2.0 + 10.0);
-                    let asteroid: Vec<u64> = Vec::new();
-
-                    // println!("{}", piercing);
 
                     projectiles.push(Projectile {
                         pos: muzzle_pos,
@@ -208,7 +297,7 @@ async fn main() {
                         piercing,
                         bouncing: bounce,
                         radius,
-                        asteroid,
+                        asteroid: Vec::new(),
                     });
 
                     is_charging = false;
@@ -228,7 +317,6 @@ async fn main() {
                         if obs.hp > 0.0 && is_hitting && !already_hit {
                             proj.asteroid.push(obs.id);
                             obs.hp -= proj.damage;
-                            // println!("  {}", proj.piercing);
                             proj.piercing -= 1;
                             if obs.hp <= 0.0 {
                                 add_points(&mut score, &mut money, 1);
@@ -265,6 +353,7 @@ async fn main() {
                         projectiles.clear();
                         is_charging = false;
                         charge_time = 0.0;
+                        shop_page = 0;
                         state = GameState::Shop;
                     }
                 }
@@ -279,53 +368,48 @@ async fn main() {
             }
 
             GameState::Shop => {
-                for key in get_keys_pressed() {
-                    match key {
-                        KeyCode::Key1 => {
-                            if money >= speed_cost {
-                                money -= speed_cost;
-                                player_speed += 60.0;
-                                speed_cost += 3;
-                            }
+                let total_pages = upgrades.len().div_ceil(upgrades_per_page).max(1);
+                let start_idx = shop_page * upgrades_per_page;
+                let end_idx = (start_idx + upgrades_per_page).min(upgrades.len());
+                let page_upgrades = &mut upgrades[start_idx..end_idx];
+
+                for (slot, upgrade) in page_upgrades.iter_mut().enumerate() {
+                    let key = match slot {
+                        0 => Some(KeyCode::Key1),
+                        1 => Some(KeyCode::Key2),
+                        2 => Some(KeyCode::Key3),
+                        _=> None,
+                    };
+                    if let Some(k) = key {
+                        if is_key_pressed(k) && money >= upgrade.cost {
+                            money -= upgrade.cost;
+                            (upgrade.apply)(&mut stats);
+                            upgrade.cost += upgrade.cost_step;
                         }
-                        KeyCode::Key2 => {
-                            if money >= weapon_cost {
-                                money -= weapon_cost;
-                                bonus_max_damage += 0.75;
-                                bonus_max_speed += 120.0;
-                                weapon_cost += 4;
-                            }
-                        }
-                        KeyCode::Key3 => {  
-                            if money >= rotate_cost {
-                                money -= rotate_cost;
-                                rotate_speed += 0.5;
-                                rotate_cost += 2;
-                            }
-                        }
-                        KeyCode::Key4 => {
-                            if money >= piercing_cost {
-                                money -= piercing_cost;
-                                bonus_piercing += 1;
-                                piercing_cost += 6;
-                            }
-                        }
-                        KeyCode::Key5 => {
-                            if money >= bouncing_cost {
-                                money -= bouncing_cost;
-                                bonus_bounce += 1;
-                                bouncing_cost += 5;
-                            }
-                        }
-                        _ => {}
                     }
                 }
+
+                let cx = screen_width() / 2.0;
+                let cy = screen_height() / 2.0;
+                let arrow_y = cy + 100.0;
+                let prev_rect = Rect::new(cx - 215.0, arrow_y - 22.0, 44.0, 32.0);
+                let next_rect = Rect::new(cx + 171.0, arrow_y - 22.0, 44.0, 32.0);
+
+                if is_mouse_button_pressed(MouseButton::Left) {
+                    let mouse_pos = vec2(mouse_position().0, mouse_position().1);
+                    if prev_rect.contains(mouse_pos) {
+                        shop_page = (shop_page + total_pages - 1) % total_pages;
+                    } else if next_rect.contains(mouse_pos) {
+                        shop_page = (shop_page + 1) % total_pages;
+                    }
+                }
+
                 if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::N) {
                     wave += 1;
                     groups_per_wave += 1;
                     groups_spawned = 0;
                     player_pos = vec2(screen_width() / 2.0, screen_height() - 60.0);
-                    // player_angle = -PI / 2.0;
+                    player_angle = -PI / 2.0;
                     spawn_group(&mut obstacles, &mut wave, &mut uuid);
                     groups_spawned += 1;
                     state = GameState::Playing;
@@ -341,15 +425,11 @@ async fn main() {
                     obstacles.clear();
                     player_pos = vec2(screen_width() / 2.0, screen_height() - 60.0);
                     player_angle = -PI / 2.0;
-                    player_speed = 400.0;
-                    rotate_speed = 3.0;
-                    bonus_max_damage = 0.0;
-                    bonus_max_speed = 0.0;
-                    bonus_piercing = 0;
-                    piercing_cost = 10;
-                    speed_cost = 5;
-                    weapon_cost = 6;
-                    rotate_cost = 4;
+                    stats = PlayerStats::new();
+                    for upgrade in upgrades.iter_mut() {
+                        upgrade.reset();
+                    }
+                    shop_page = 0;
                     score = 0;
                     money = 0;
                     wave = 1;
@@ -360,6 +440,8 @@ async fn main() {
                     state = GameState::Playing;
                 }
             }
+            
+            GameState::Paused => {}
         }
 
         clear_background(DARKBLUE);
@@ -413,7 +495,9 @@ async fn main() {
 
         draw_text(&format!("Score: {}", score), 20.0, 30.0, 28.0, WHITE);
         draw_text(&format!("Money: ${}", money), 20.0, 60.0, 28.0, GOLD);
-        draw_text(&format!("Wave: {} (Group {}/{})", wave, groups_spawned, groups_per_wave), 20.0, 90.0, 24.0, LIGHTGRAY,);
+        if state != Shop {
+            draw_text(&format!("Wave: {} (Group {}/{})", wave, groups_spawned, groups_per_wave), 20.0, 90.0, 24.0, LIGHTGRAY,);
+        }
 
         if is_charging && state == GameState::Playing {
             let charge_pct = ((charge_time / max_charge_time) * 100.0) as i32;
@@ -424,25 +508,36 @@ async fn main() {
             GameState::Shop => {
                 let cx = screen_width() / 2.0;
                 let cy = screen_height() / 2.0;
-                let lines = 8.0;
-                draw_rectangle(cx - 260.0, cy - 150.0, 520.0, lines * 50.0, Color::new(0.05, 0.05, 0.15, 0.92));
-                draw_rectangle_lines(cx - 260.0, cy - 150.0, 520.0, lines * 50.0, 20.0, WHITE);
-                let mut y = -20.0;
+                let box_w = 540.0;
+                let box_h = 340.0;
+                let total_pages = upgrades.len().div_ceil(upgrades_per_page).max(1);
+                let start_idx = shop_page * upgrades_per_page;
+                let end_idx = (start_idx + upgrades_per_page).min(upgrades.len());
 
-                draw_text(&format!("WAVE {} COMPLETE -UPGRADE SHOP", wave), cx - 210.0, cy - 105.0, 28.0, GOLD);
-                draw_text(&format!("Money: ${} (Score: {})", money, score), cx - 140.0, cy - 70.0, 24.0, WHITE);
-                draw_text(&format!("[1] Thruster Speed (+60) - Cost: ${}", speed_cost), cx - 220.0, cy + y, 24.0, GREEN);
-                y += 40.0;
-                draw_text(&format!("[2] Shot Power & Speed - Cost: ${}", weapon_cost), cx - 220.0, cy + y, 24.0, YELLOW);
-                y += 40.0;
-                draw_text(&format!("[3] Rotation Speed (+0.5) - Cost: ${}", rotate_cost), cx - 220.0, cy + y, 24.0, RED);
-                y += 40.0;
-                draw_text(&format!("[4] Piercing (+1) - Cost: ${}", piercing_cost), cx - 220.0, cy + y, 24.0, SKYBLUE);
-                y += 40.0;
-                draw_text(&format!("[5] Bounce (+1) - Cost: ${}", bouncing_cost), cx - 220.0, cy + y, 24.0, GREEN);
-                y += 55.0;
-                draw_text("Press [ENTER] or [N] for Next Wave", cx - 185.0, cy + y, 24.0, WHITE);
-                
+                draw_rectangle(cx - box_w / 2.0, cy - box_h / 2.0, box_w, box_h, Color::new(0.05, 0.05, 0.15, 0.92),);
+                draw_rectangle_lines(cx - box_w / 2.0, cy - box_h / 2.0, box_w, box_h, 3.0, WHITE,);
+                draw_text(&format!("WAVE {} COMPLETE -UPGRADE SHOP", wave), cx - 220.0, cy - 125.0, 28.0, GOLD,);
+                draw_text(&format!("Money: ${} (Score: {})", money, score), cx - 140.0, cy - 90.0, 24.0, WHITE,);
+
+                let mut y = -45.0;
+                for (slot, upgrade) in upgrades[start_idx..end_idx].iter().enumerate() {
+                    draw_text(&format!("[{}] {} - Cost: ${}", slot + 1, upgrade.name, upgrade.cost), cx - 225.0, cy + y, 24.0, upgrade.color,);
+                    y += 40.0;
+                }
+
+                let arrow_y = cy + 100.0;
+                let prev_rect = Rect::new(cx - 215.0, arrow_y - 22.0, 44.0, 32.0);
+                let next_rect = Rect::new(cx + 171.0, arrow_y - 22.0, 44.0, 32.0);
+                let mouse_pos = vec2(mouse_position().0, mouse_position().1);
+
+                draw_rectangle_lines(prev_rect.x, prev_rect.y, prev_rect.w, prev_rect.h, 2.0, if prev_rect.contains(mouse_pos) { GOLD } else { WHITE },);
+                draw_text("<", prev_rect.x + 14.0, prev_rect.y + 24.0, 26.0, WHITE);
+
+                draw_text(&format!("Page {}/{}", shop_page + 1, total_pages), cx - 50.0, arrow_y + 2.0, 24.0, LIGHTGRAY,);
+                draw_rectangle_lines(next_rect.x, next_rect.y, next_rect.w, next_rect.h, 2.0, if next_rect.contains(mouse_pos) { GOLD } else { WHITE },);
+                draw_text(">", next_rect.x + 14.0, next_rect.y + 24.0, 26.0, WHITE);
+
+                draw_text("Press [ENTER] or [N] for Next Wave", cx - 190.0, cy + 145.0, 24.0, WHITE);                
             }
             GameState::GameOver => {
                 let game_over_text = "GAME OVER - Press SPACE to Restart";
@@ -450,6 +545,17 @@ async fn main() {
                 draw_text(game_over_text, screen_width() / 2.0 - text_dims.width / 2.0, screen_height() / 2.0, 30.0, WHITE,);
             }
             GameState::Playing => {}
+            GameState::Paused => {
+                let cx = screen_width() / 2.0;
+                let cy = screen_height() / 2.0;
+                draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.55),);
+                let pause_title = "Paused";
+                let title_dims = measure_text(pause_title, None, 40, 1.0);
+                draw_text(pause_title, cx - title_dims.width / 2.0, cy - 20.0, 40.0, WHITE);
+                let resume_hint = "Press ESC to Resume";
+                let hint_dims = measure_text(resume_hint, None, 26, 1.0);
+                draw_text(resume_hint, cx - hint_dims.width / 2.0, cy + 25.0, 26.0, LIGHTGRAY,);
+            }
         }
         next_frame().await;
     }
