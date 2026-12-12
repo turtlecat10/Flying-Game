@@ -6,7 +6,6 @@ use parry2d::na::Vector2;
 
 pub struct GameColliders {
     pub player_shape: Cuboid,
-    // pub obstacle_shape: Cuboid,
     pub left_wall: Cuboid,
     pub right_wall: Cuboid,
     pub top_wall: Cuboid,
@@ -18,22 +17,18 @@ pub struct GameColliders {
 }
 
 impl GameColliders {
-    pub fn new() -> Self {
-        let sw = screen_width();
-        let sh = screen_height();
+    pub fn new(world_width: f32, world_height: f32, player_half_size: Vec2) -> Self {
         let wall_thickness = 20.0;
-
         Self {
-            player_shape: Cuboid::new(Vector2::new(20.0, 20.0)),
-            // obstacle_shape: Cuboid::new(Vector2::new(15.0, 15.0)),
-            left_wall: Cuboid::new(Vector2::new(wall_thickness / 2.0, sh / 2.0)),
-            right_wall: Cuboid::new(Vector2::new(wall_thickness / 2.0, sh / 2.0)),
-            top_wall: Cuboid::new(Vector2::new(sw / 2.0, wall_thickness / 2.0)),
-            bottom_wall: Cuboid::new(Vector2::new(sw / 2.0, wall_thickness / 2.0)),
-            left_wall_pos: Isometry::new(Vector2::new(-wall_thickness / 2.0, sh / 2.0), 0.0),
-            right_wall_pos: Isometry::new(Vector2::new(sw + wall_thickness / 2.0, sh / 2.0), 0.0),
-            top_wall_pos: Isometry::new(Vector2::new(sw / 2.0, -wall_thickness / 2.0), 0.0),
-            bottom_wall_pos: Isometry::new(Vector2::new(sw / 2.0, sh + wall_thickness / 2.0), 0.0),
+            player_shape: Cuboid::new(Vector2::new(player_half_size.x, player_half_size.y)),
+            left_wall: Cuboid::new(Vector2::new(wall_thickness / 2.0, world_height / 2.0)),
+            right_wall: Cuboid::new(Vector2::new(wall_thickness / 2.0, world_height / 2.0)),
+            top_wall: Cuboid::new(Vector2::new(world_width / 2.0, wall_thickness / 2.0)),
+            bottom_wall: Cuboid::new(Vector2::new(world_width / 2.0, wall_thickness / 2.0)),
+            left_wall_pos: Isometry::new(Vector2::new(-wall_thickness / 2.0, world_height / 2.0), 0.0),
+            right_wall_pos: Isometry::new(Vector2::new(world_width + wall_thickness / 2.0, world_height / 2.0), 0.0),
+            top_wall_pos: Isometry::new(Vector2::new(world_width / 2.0, -wall_thickness / 2.0), 0.0),
+            bottom_wall_pos: Isometry::new(Vector2::new(world_width / 2.0, world_height + wall_thickness / 2.0), 0.0),
         }
     }
 
@@ -50,8 +45,6 @@ impl GameColliders {
             }
         }
         return false;
-
-        // intersection_test(&player_pose, &self.player_shape, &obstacle_pose, &self.obstacle_shape).unwrap()
     }
 
     pub fn check_projectile_hit(&self, proj_pos: Vec2, proj_radius: f32, obs_pos: Vec2, obstacle_size: Vec2,) -> bool {
