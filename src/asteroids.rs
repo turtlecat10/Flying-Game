@@ -1,5 +1,4 @@
 use macroquad::prelude::*;
-use std::fmt;
 
 #[derive(Clone, PartialEq)]
 pub struct Asteroid {
@@ -136,8 +135,18 @@ pub struct MenuAsteroid {
     pub size: Vec2,
 }
 
+pub struct MenuParticle {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub size: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub color: Color,
+}
+
 pub struct MenuAsteroidSpawner {
     pub items: Vec<MenuAsteroid>,
+    pub particles: Vec<MenuParticle>,
     pub timer: f32,
     pub interval: f32,
     pub obs_size: Vec2,
@@ -147,9 +156,42 @@ impl MenuAsteroidSpawner {
     pub fn new(obs_size: Vec2) -> Self {
         Self {
             items: Vec::new(),
+            particles: Vec::new(),
             timer: 0.5,
             interval: 3.0,
             obs_size,
+        }
+    }
+
+    pub fn try_click_destroy(&mut self, world_click: Vec2) -> bool {
+        if let Some(idx) = self.items.iter().position(|a| {
+            Rect::new(a.pos.x, a.pos.y, a.size.x, a.size.y).contains(world_click)
+        }) {
+            let hit = self.items.swap_remove(idx);
+            let center = hit.pos + hit.size * 0.5;
+            let count = rand::gen_range(10, 17);
+            for _ in 0..count {
+                let angle = rand::gen_range(0.0, std::f32::consts::TAU);
+                let speed = rand::gen_range(70.0, 260.0);
+                let max_life = rand::gen_range(0.25, 0.55);
+                let color = match rand::gen_range(0,4){
+                    0 => BROWN,
+                    1 => ORANGE,
+                    2 => RED,
+                    _ => GOLD,
+                };
+                self.particles.push(MenuParticle {
+                    pos: center,
+                    vel: vec2(angle.cos(), angle.sin()) * speed,
+                    size: rand::gen_range(3.0, 7.0),
+                    life: max_life,
+                    max_life,
+                    color,
+                });
+            }
+            true
+        }else{
+            false
         }
     }
 
@@ -187,5 +229,107 @@ impl MenuAsteroidSpawner {
                 a.pos.x + a.size.x > -60.0
             }
         });
+
+        for p in self.particles.iter_mut() {
+            p.pos += p.vel * delta;
+            p.vel *= (1.0 - 3.5 * delta).max(0.0);
+            p.life -= delta;
+        }
+        self.particles.retain(|p| p.life > 0.0);
+    }
+}
+
+pub struct Star {
+    pub pos: Vec2,
+    pub speed_y: f32,
+    pub size: f32,
+    pub flash_timer: f32,
+}
+
+pub struct StarFlash {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub max_radius: f32,
+    pub alpha: f32,
+    pub life: f32,
+    pub max_life: f32,
+}
+
+pub struct Starfield {
+    pub stars: Vec<Star>,
+    pub flashes: Vec<StarFlash>,
+    pub world_w: f32,
+    pub world_h: f32,
+}
+
+impl Starfield {
+    pub fn new(count: usize, world_w: f32, world_h: f32) -> Self {
+        let mut stars = Vec::with_capacity(count);
+        for _ in 0..count {
+            stars.push(Star {
+                pos: vec2(rand::gen_range(0.0, world_w), rand::gen_range(0.0, world_h),),
+                speed_y: rand::gen_range(45.0, 175.0),
+                size: rand::gen_range(1.5, 3.2),
+                flash_timer: rand::gen_range(0.0, 1.0),
+            });
+        }
+        Self {
+            stars,
+            flashes: Vec::new(),
+            world_w,
+            world_h,
+        }
+    }
+
+    pub fn update(&mut self, delta: f32){
+        let min_x = self.world_w * 0.25;
+        let max_x = self.world_w * 0.75;
+        let min_y = self.world_h * 0.25;
+        let max_y = self.world_h * 0.75;
+
+        for star in self.stars.iter_mut() {
+            star.pos.y += star.speed_y * delta;
+            if star.pos.y > self.world_h {
+                star.pos.x = rand::gen_range(0.0, self.world_w);
+                star.pos.y = rand::gen_range(-20.0, -2.0);
+                star.speed_y = rand::gen_range(45.0, 17.0);
+            }
+
+            star.flash_timer -= delta;
+
+            if star.flash_timer <= 0.0 {
+                star.flash_timer += 1.0;
+                if star.flash_timer < 0.0 {
+                    star.flash_timer = rand::gen_range(0.0, 1.0);
+                }
+
+                let in_middle_half = star.pos.x >= min_x && star.pos.x <= max_x && star.pos.y >= min_y && star.pos.y <= max_y;
+
+                if in_middle_half && rand::gen_range(0, 1000) == 0 {
+                    let max_life = 1.5;
+                    let max_radius = 30.0;
+                    self.flashes.push(StarFlash {
+                        pos: star.pos,
+                        radius: 2.0,
+                        max_radius,
+                        alpha: 0.08,
+                        life: max_life,
+                        max_life,
+                    });
+                    star.pos.x = rand::gen_range(0.0, self.world_w);
+                    star.pos.y = rand::gen_range(-20.0, -20.0);
+                    star.speed_y = rand::gen_range(45.0, 17.0);
+                }
+            }
+        }
+
+        for flash in self.flashes.iter_mut() {
+            flash.life -= delta;
+            let progress = (1.0 - (flash.life / flash.max_life)).clamp(0.0, 1.0);
+            let envelope = 1.0 - (2.0 * progress - 1.0).powi(2);
+            flash.radius = 2.0 + (flash.max_radius - 2.0) * envelope;
+            flash.alpha = 0.08 + 0.87 * envelope;
+        }
+        self.flashes.retain(|flash| flash.life > 0.0);
     }
 }

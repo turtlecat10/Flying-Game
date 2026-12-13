@@ -6,7 +6,7 @@ use collision::GameColliders;
 mod weapons;
 use weapons::{WeaponKind, WeaponSystem};
 mod asteroids;
-use asteroids::{AsteroidManager, MenuAsteroidSpawner};
+use asteroids::{AsteroidManager, MenuAsteroidSpawner, Starfield};
 mod bosses;
 use bosses::BossManager;
 
@@ -157,6 +157,7 @@ async fn main() {
 
     let mut asteroid_mgr = AsteroidManager::new(vec2(30.0, 30.0), 3.0, WORLD_W);
     let mut menu_asteroids = MenuAsteroidSpawner::new(vec2(30.0, 30.0));
+    let mut starfield = Starfield::new(80, WORLD_W, WORLD_H);
     let mut boss_mgr = BossManager::new();
     let mut weapon_sys = WeaponSystem::new();
 
@@ -267,10 +268,16 @@ async fn main() {
                 let cx = WORLD_W / 2.0;
                 let cy = WORLD_H / 2.0;
                 let play_btn = Rect::new(cx - 110.0, cy + 10.0, 220.0, 54.0);
-                let clicked_play = is_mouse_button_pressed(MouseButton::Left) && play_btn.contains(vp.to_world_pos(vec2(mouse_position().0, mouse_position().1)));
+                let mouse_pos = vp.to_world_pos(vec2(mouse_position().0, mouse_position().1));
+                let left_clicked = is_mouse_button_pressed(MouseButton::Left);
+
+                let destroyed_asteroid = left_clicked && menu_asteroids.try_click_destroy(mouse_pos);
+                let clicked_play = left_clicked && !destroyed_asteroid && play_btn.contains(mouse_pos);
+
                 if clicked_play || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space){
                     reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut wave_start_score, &mut wave_start_money, &mut asteroid_mgr, &mut boss_mgr, &mut is_charging, &mut charge_time,);
                     menu_asteroids.items.clear();
+                    menu_asteroids.particles.clear();
                     state = GameState::Playing;
                 }
             }
@@ -279,9 +286,11 @@ async fn main() {
 
                 if pressing_left {
                     player_angle -= stats.rotate_speed * delta;
+                    player_pos += (vec2(player_angle.cos(), player_angle.sin())) * stats.speed * delta * 0.25;
                 }
                 if pressing_right {
                     player_angle += stats.rotate_speed * delta;
+                    player_pos += (vec2(player_angle.cos(), player_angle.sin())) * stats.speed * delta * 0.25;
                 }
 
                 let forward = vec2(player_angle.cos(), player_angle.sin());
@@ -290,7 +299,7 @@ async fn main() {
                     player_pos += forward * stats.speed * delta;
                 }
                 if pressing_down {
-                    player_pos -= forward * stats.speed * delta;
+                    player_pos -= forward * stats.speed * delta * 0.75;
                 }
 
                 colliders.resolve_walls(&mut player_pos, prev_pos, player_angle);
@@ -557,6 +566,14 @@ async fn main() {
         }
 
         clear_background(BLACK);
+        starfield.update(delta);
+        for star in &starfield.stars {
+            vp.draw_rect(star.pos.x, star.pos.y, star.size, star.size, WHITE);
+        }
+        for flash in &starfield.flashes {
+            vp.draw_circle_at(flash.pos, flash.radius, Color::new(1.0, 0.95, 0.75, flash.alpha * 0.55));
+            vp.draw_circle_at(flash.pos, flash.radius * 0.45, Color::new(1.0, 1.0, 1.0, flash.alpha));
+        }
 
         if state!= GameState::StartMenu{
             let forward = vec2(player_angle.cos(), player_angle.sin());
@@ -655,6 +672,11 @@ async fn main() {
             GameState::StartMenu => {
                 for a in &menu_asteroids.items {
                     vp.draw_rect(a.pos.x, a.pos.y, a.size.x, a.size.y, BROWN);
+                }
+                for p in &menu_asteroids.particles {
+                    let alpha = (p.life / p.max_life).clamp(0.0, 1.0);
+                    let c = Color::new(p.color.r, p.color.g, p.color.b, alpha);
+                    vp.draw_rect(p.pos.x - p.size * 0.5, p.pos.y - p.size * 0.5, p.size, p.size, c);
                 }
                 let cx = WORLD_W / 2.0;
                 let cy = WORLD_H / 2.0;
