@@ -1,10 +1,12 @@
 use macroquad::prelude::*;
+use parry2d::na::try_invert_to;
 use crate::collision::GameColliders;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WeaponKind {
     ChargedShot,
     DualFire,
     Laser,
+    MultiLaser,
     AngledTriShot,
 }
 
@@ -14,6 +16,7 @@ impl WeaponKind {
             WeaponKind::ChargedShot => "Charged Shot",
             WeaponKind::DualFire => "Dual Fire",
             WeaponKind::Laser => "Laser Beam",
+            WeaponKind::MultiLaser => "Multi Laser",
             WeaponKind::AngledTriShot => "Angled Tri Shot",
         }
     }
@@ -30,8 +33,7 @@ pub struct Projectile {
 }
 
 pub struct LaserBeam {
-    pub start: Vec2,
-    pub end: Vec2,
+    pub points: Vec<Vec2>,
     pub dps: f32,
     pub life: f32,
     pub max_life: f32,
@@ -179,6 +181,60 @@ impl WeaponSystem {
                     },
                 ],
             },
+            WeaponEntry{
+                kind: WeaponKind::MultiLaser,
+                name: "Multi Laser",
+                cost: 32,
+                color: GREEN,
+                owned: false,
+                upgrades: vec![
+                    WeaponUpgrade{
+                        name: "Beam Duration (+.1s)",
+                        level: 0,
+                        max_level: Some(5),
+                        cost: 15,
+                        base_cost: 15,
+                        cost_step: 4,
+                        color: GOLD,
+                    },
+                    WeaponUpgrade {
+                        name: "Beam Thickness (+5px)",
+                        level: 0,
+                        max_level: Some(4),
+                        cost: 7,
+                        base_cost: 7,
+                        cost_step: 4,
+                        color: RED,
+                    },
+                    WeaponUpgrade {
+                        name: "Laser Count",
+                        level: 0,
+                        max_level: Some(2),
+                        cost: 12,
+                        base_cost: 12,
+                        cost_step: 7,
+                        color: SKYBLUE,
+                    },
+                    WeaponUpgrade {
+                        name: "Wall Bounces",
+                        level: 0,
+                        max_level: Some(3),
+                        cost: 10,
+                        base_cost: 10,
+                        cost_step: 6,
+                        color: GREEN,
+                    },
+                    WeaponUpgrade {
+                        name: "Damage (+.8/s)",
+                        level: 0,
+                        max_level: Some(25),
+                        cost: 10,
+                        base_cost: 10,
+                        cost_step: 5,
+                        color: YELLOW,
+                    },
+                ],
+            },
             WeaponEntry {
                 kind: WeaponKind::AngledTriShot,
                 name: "Angled Tri Shot",
@@ -207,6 +263,73 @@ impl WeaponSystem {
                 ],
             },
         ]
+    }
+
+    fn trace_bouncing_beam(start: Vec2, mut dir: Vec2, max_bounces: usize, world_w: f32, world_h: f32,) -> Vec<Vec2> {
+        let mut points = vec!{start};
+        let mut cur = start;
+        dir = dir.normalize_or_zero();
+        if dir.length_squared() < 0.0001 {
+            dir = vec2(0.0, -1.0);
+        }
+
+        for _ in 0..=max_bounces {
+            let mut best_t = f32::INFINITY;
+            let mut hit_x = false;
+            let mut hit_y = false;
+
+            if dir.x > 0.0001 {
+                let t = (world_w - cur.x) / dir.x;
+                if t > 0.001 && t < best_t {
+                    best_t = t;
+                    hit_x = true;
+                    hit_y = false;
+                }
+            }else if dir.x < -0.0001{
+                let t = -cur.x / dir.x;
+                if t > 0.001 && t < best_t {
+                    best_t = t;
+                    hit_x = true;
+                    hit_y = false;
+                }
+            }
+
+            if dir.y > 0.0001 {
+                let t = (world_h - cur.y) / dir.y;
+                if t  > 0.001 && t < best_t {
+                    best_t = t;
+                    hit_x = false;
+                    hit_y = true;
+                } else if (t - best_t).abs() < 0.001 {
+                    hit_y = true;
+                }
+            } else if dir.y < -0.0001 {
+                let t = -cur.y / dir.y;
+                if t > 0.001 && t < best_t {
+                    best_t = t;
+                    hit_x = false;
+                    hit_y = true;
+                } else if (t - best_t).abs() < 0.001 {
+                    hit_y = true;
+                }
+            }
+
+            if !best_t.is_finite() {
+                points.push(cur + dir * 1800.0);
+                break;
+            }
+
+            let next = (cur + dir * best_t).clamp(vec2(0.0, 0.0), vec2(world_w, world_h));
+            points.push(next);
+            cur = next;
+            if hit_x {
+                dir.x = -dir.x;
+            }
+            if hit_y {
+                dir.y = -dir.y;
+            }
+        }
+        points
     }
 
     pub fn reset(&mut self){
@@ -317,13 +440,44 @@ impl WeaponSystem {
                 let dps = 2.2 + charge_ratio * 3.5 + flux_lvl * 1.2 + bonus_max_damage * 0.3;
 
                 self.lasers.push(LaserBeam {
-                    start: muzzle_pos,
-                    end: muzzle_pos + forward * 1800.0,
+                    points: vec![muzzle_pos, muzzle_pos + forward * 1800.0],
                     dps,
                     life: max_life,
                     max_life,
                     width,
                 });
+            }
+            WeaponKind::MultiLaser => {
+                let dur_lvl = self.upgrade_level(WeaponKind::MultiLaser, 0) as f32;
+                let thick_lvl = self.upgrade_level(WeaponKind::MultiLaser, 1) as f32;
+                let count_lvl = self.upgrade_level(WeaponKind::MultiLaser, 2);
+                let bounce_lvl = self.upgrade_level(WeaponKind::MultiLaser, 3).min(3);
+                let damage_lvl = self.upgrade_level(WeaponKind::MultiLaser, 4) as f32;
+
+                let max_life = 0.32 + dur_lvl * 0.1;
+                let width = 6.0 + charge_ratio * 5.0 + thick_lvl * 5.0;
+                let beam_count = (1 + count_lvl).min(3);
+                let dps = (1.8 + charge_ratio * 2.8 + bonus_max_damage * 0.25 + damage_lvl * 0.8) / (beam_count as f32).sqrt();
+
+                let spread_deg = 14.0_f32;
+                let offsets_deg: Vec<f32> = match beam_count{
+                    1 => vec![0.0],
+                    2 => vec![-spread_deg * 0.5, spread_deg * 0.5],
+                    _ => vec![-spread_deg, 0.0, spread_deg],
+                };
+
+                for deg in offsets_deg {
+                    let rad = player_angle + deg.to_radians();
+                    let dir = vec2(rad.cos(), rad.sin());
+                    let pts = Self::trace_bouncing_beam(muzzle_pos, dir, bounce_lvl, 1280.0, 720.0);
+                    self.lasers.push(LaserBeam {
+                        points: pts,
+                        dps,
+                        life: max_life,
+                        max_life,
+                        width,
+                    });
+                }
             }
             WeaponKind::AngledTriShot => {
                 let spread_lvl = self.upgrade_level(WeaponKind::AngledTriShot, 0);
@@ -393,22 +547,29 @@ impl WeaponSystem {
         for laser in self.lasers.iter_mut() {
             laser.life -= delta;
             let tick_damage = laser.dps * delta;
-            let seg = laser.end - laser.start;
-            let seg_len_sq = seg.length_squared().max(0.0001);
 
-            for(_id, obs_pos, obs_hp) in asteroids.iter_mut() {
-                if **obs_hp <= 0.0 {continue;}
-                let obs_center = *obs_pos + obstacle_size * 0.5;
-                let obs_radius = (obstacle_size.x.max(obstacle_size.y) * 0.5) + laser.width * 0.5;
-                let t = ((obs_center - laser.start).dot(seg) / seg_len_sq).clamp(0.0, 1.0);
-                let closest = laser.start + seg * t;
-                if closest.distance(obs_center) <= obs_radius {
-                    **obs_hp -= tick_damage;
-                    if **obs_hp <= 0.0 {
-                        on_destroy(1);
+            for seg_pts in laser.points.windows(2){
+                let start = seg_pts[0];
+                let end = seg_pts[1];
+                let seg = end - start;
+                let seg_len_sq = seg.length_squared().max(0.0001);
+
+                for(_id, obs_pos, obs_hp) in asteroids.iter_mut() {
+                    if **obs_hp <= 0.0 {continue;}
+                    let obs_center = *obs_pos + obstacle_size * 0.5;
+                    let obs_radius = (obstacle_size.x.max(obstacle_size.y) * 0.5) + laser.width * 0.5;
+                    let t = ((obs_center - start).dot(seg) / seg_len_sq).clamp(0.0, 1.0);
+                    let closest = start + seg * t;
+                    if closest.distance(obs_center) <= obs_radius {
+                        **obs_hp -= tick_damage;
+                        if **obs_hp <= 0.0 {
+                            on_destroy(1);
+                        }
                     }
                 }
             }
+
+            
         }
         self.lasers.retain(|l| l.life > 0.0);
     }

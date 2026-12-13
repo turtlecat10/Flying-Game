@@ -1,13 +1,14 @@
 use macroquad::prelude::*;
 use std::f32::consts::*;
-// use std::fmt;
 
 mod collision;
 use collision::GameColliders;
 mod weapons;
 use weapons::{WeaponKind, WeaponSystem};
 mod asteroids;
-use asteroids::AsteroidManager;
+use asteroids::{AsteroidManager, MenuAsteroidSpawner};
+mod bosses;
+use bosses::BossManager;
 
 const WORLD_W: f32 = 1280.0;
 const WORLD_H: f32 = 720.0;
@@ -155,6 +156,8 @@ async fn main() {
     let mut stats = PlayerStats::new();
 
     let mut asteroid_mgr = AsteroidManager::new(vec2(30.0, 30.0), 3.0, WORLD_W);
+    let mut menu_asteroids = MenuAsteroidSpawner::new(vec2(30.0, 30.0));
+    let mut boss_mgr = BossManager::new();
     let mut weapon_sys = WeaponSystem::new();
 
     let mut shop_tab: usize = 0;
@@ -164,6 +167,8 @@ async fn main() {
 
     let mut score: i32 = 0;
     let mut money: i32 = 0;
+    let mut wave_start_score: i32 = 0;
+    let mut wave_start_money: i32 = 0;
 
     let add_points = |score: &mut i32, money: &mut i32, pts: i32| {
         *score += pts;
@@ -186,7 +191,10 @@ async fn main() {
                                     shop_tab: &mut usize,
                                     score: &mut i32,
                                     money: &mut i32,
+                                    wave_start_score: &mut i32,
+                                    wave_start_money: &mut i32,
                                     asteroid_mgr: &mut AsteroidManager,
+                                    boss_mgr: &mut BossManager,
                                     is_charging: &mut bool,
                                     charge_time: &mut f32| {
         *player_pos = vec2(WORLD_W / 2.0, WORLD_H - 60.0);
@@ -200,9 +208,29 @@ async fn main() {
         *shop_tab = 0;
         *score = 0;
         *money = 0;
+        *wave_start_score = 0;
+        *wave_start_money = 0;
         *is_charging = false;
         *charge_time = 0.0;
+        boss_mgr.reset();
         asteroid_mgr.reset(WORLD_W);
+    };
+
+    let restart_wave = |player_pos: &mut Vec2, player_angle: &mut f32, score: &mut i32, money: &mut i32, wave_start_score: i32, wave_start_money: i32, asteroid_mgr: &mut AsteroidManager, boss_mgr: &mut BossManager, weapon_sys: &mut WeaponSystem, is_charging: &mut bool, charge_time: &mut f32|{
+        *player_pos = vec2(WORLD_W / 2.0, WORLD_H - 60.0);
+        *player_angle = -PI / 2.0;
+        *score = wave_start_score;
+        *money = wave_start_money;
+        *is_charging = false;
+        *charge_time = 0.0;
+        weapon_sys.clear_active_shots();
+        asteroid_mgr.items.clear();
+        asteroid_mgr.groups_spawned = 0;
+        if boss_mgr.on_wave_start(asteroid_mgr.wave, WORLD_W, &mut asteroid_mgr.uuid) {
+            asteroid_mgr.items.clear();
+        }else {
+            asteroid_mgr.spawn_group(WORLD_W)
+        }
     };
 
     loop{
@@ -235,12 +263,14 @@ async fn main() {
 
         match state{
             GameState::StartMenu => {
+                menu_asteroids.update(delta, WORLD_W, WORLD_H);
                 let cx = WORLD_W / 2.0;
                 let cy = WORLD_H / 2.0;
                 let play_btn = Rect::new(cx - 110.0, cy + 10.0, 220.0, 54.0);
                 let clicked_play = is_mouse_button_pressed(MouseButton::Left) && play_btn.contains(vp.to_world_pos(vec2(mouse_position().0, mouse_position().1)));
                 if clicked_play || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space){
-                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut asteroid_mgr, &mut is_charging, &mut charge_time,);
+                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut wave_start_score, &mut wave_start_money, &mut asteroid_mgr, &mut boss_mgr, &mut is_charging, &mut charge_time,);
+                    menu_asteroids.items.clear();
                     state = GameState::Playing;
                 }
             }
@@ -284,25 +314,62 @@ async fn main() {
                     charge_time = 0.0;
                 }
 
-                {
-                    let mut obs_refs: Vec<(u64, Vec2, &mut f32)> = asteroid_mgr.items.iter_mut().map(|o| (o.id, o.pos, &mut o.hp)).collect();
-                    weapon_sys.update(
-                        delta,
-                        WORLD_W,
-                        WORLD_H,
-                        asteroid_mgr.size,
-                        &colliders,
-                        &mut obs_refs,
-                        &mut |pts| add_points(&mut score, &mut money, pts),
-                    );
-                }
+                // {
+                //     let mut obs_refs: Vec<(u64, Vec2, &mut f32)> = asteroid_mgr.items.iter_mut().map(|o| (o.id, o.pos, &mut o.hp)).collect();
+                //     weapon_sys.update(
+                //         delta,
+                //         WORLD_W,
+                //         WORLD_H,
+                //         asteroid_mgr.size,
+                //         &colliders,
+                //         &mut obs_refs,
+                //         &mut |pts| add_points(&mut score, &mut money, pts),
+                //     );
+                // }
 
+                // asteroid_mgr.prune_destroy();
+                // asteroid_mgr.update_movement(delta, WORLD_W, WORLD_H);
+
+                // if asteroid_mgr.items.is_empty(){
+                //     add_points(&mut score, &mut money, 5);
+                //     if asteroid_mgr.groups_spawned < asteroid_mgr.groups_per_wave{
+                //         asteroid_mgr.spawn_group(WORLD_W);
+                //     }else{
+                //         weapon_sys.clear_active_shots();
+                //         is_charging = false;
+                //         charge_time = 0.0;
+                //         shop_page = 0;
+                //         shop_tab = 0;
+                //         weapon_sys.inspecting_weapon = None;
+                //         state = GameState::Shop;
+                //     }
+                // }
+
+                {
+                    let mut spawned_from_boss = Vec::new();
+                    let a_size = asteroid_mgr.size;
+                    let a_hp = asteroid_mgr.max_hp + ((asteroid_mgr.wave - 1).max(0) as f32);
+                    if let Some(boss) = boss_mgr.active.as_mut() {
+                        boss.update(delta, WORLD_W, WORLD_H, player_pos, a_size, a_hp, &mut asteroid_mgr.uuid, &mut spawned_from_boss,);
+                    }
+                    asteroid_mgr.items.extend(spawned_from_boss);
+
+                    let mut obs_refs: Vec<(u64, Vec2, &mut f32)> = asteroid_mgr.items.iter_mut().map(|o| (o.id, o.pos, &mut o.hp)).collect();
+                    if let Some(boss) = boss_mgr.active.as_mut() {
+                        obs_refs.push((boss.id, boss.pos, &mut boss.hp));
+                    }
+                    weapon_sys.update(delta, WORLD_W, WORLD_H, asteroid_mgr.size, &colliders, &mut obs_refs, &mut |pts| add_points(&mut score, &mut money, pts),);                    
+                }
+                if boss_mgr.prune_if_defeated() {
+                    add_points(&mut score, &mut money, 25);
+                }
                 asteroid_mgr.prune_destroy();
                 asteroid_mgr.update_movement(delta, WORLD_W, WORLD_H);
 
-                if asteroid_mgr.items.is_empty(){
+                let boss_alive = boss_mgr.active.is_some();
+                if asteroid_mgr.items.is_empty() && !boss_alive {
                     add_points(&mut score, &mut money, 5);
-                    if asteroid_mgr.groups_spawned < asteroid_mgr.groups_per_wave{
+                    if !boss_mgr.boss_wave_cleared && asteroid_mgr.groups_spawned < asteroid_mgr.groups_per_wave {
                         asteroid_mgr.spawn_group(WORLD_W);
                     }else{
                         weapon_sys.clear_active_shots();
@@ -316,7 +383,9 @@ async fn main() {
                 }
 
                 let obs_positions = asteroid_mgr.positions();
-                if colliders.check_obstacle(player_pos, player_angle, &obs_positions, asteroid_mgr.size){
+                let hit_obs = colliders.check_obstacle(player_pos, player_angle, &obs_positions, asteroid_mgr.size);
+                let hit_boss = boss_mgr.active.as_ref().map_or(false, |b| b.check_player_hit(&colliders, player_pos, player_angle));
+                if hit_obs || hit_boss {
                     weapon_sys.clear_active_shots();
                     is_charging = false;
                     charge_time = 0.0;
@@ -389,24 +458,27 @@ async fn main() {
                     if let Some(inspected_kind) = weapon_sys.inspecting_weapon {
                         if is_mouse_button_pressed(MouseButton::Left){
                             let mouse_pos = vp.to_world_pos(vec2(mouse_position().0, mouse_position().1));
-                            let back_rect = Rect::new(cx - 245.0, tab_y + 275.0, 110.0, 30.0);
-                            if back_rect.contains(mouse_pos){
-                                weapon_sys.inspecting_weapon = None;
-                            }
-                            let mut to_buy: Option<usize> = None;
                             if let Some(entry) = weapon_sys.entries.iter().find(|e| e.kind == inspected_kind){
-                                let mut uy =  tab_y + 145.0;
+                                let row_step = 28.0;
+                                let mut uy =  tab_y + 142.0;
+                                let mut to_buy: Option<usize> = None;
                                 for (u_idx, upg) in entry.upgrades.iter().enumerate() {
-                                    let btn = Rect::new(cx + 150.0, uy - 20.0, 95.0, 26.0);
+                                    let btn = Rect::new(cx + 150.0, uy - 16.0, 95.0, 22.0);
                                     if !upg.is_maxed() && btn.contains(mouse_pos){
                                         to_buy = Some(u_idx);
                                     }
-                                    uy += 40.0;
+                                    uy += row_step;
+                                }
+                                let back_y = (uy + 4.0).min(tab_y + box_h - 36.0);
+                                let back_rect = Rect::new(cx - 245.0, back_y, 110.0, 28.0);
+                                if back_rect.contains(mouse_pos){
+                                    weapon_sys.inspecting_weapon = None;
+                                }
+                                if let Some(u_idx) = to_buy{
+                                    weapon_sys.buy_weapon_upgrade(inspected_kind, u_idx, &mut money);
                                 }
                             }
-                            if let Some(u_idx) = to_buy{
-                                weapon_sys.buy_weapon_upgrade(inspected_kind, u_idx, &mut money);
-                            }
+                            
                         }
                     } else {
                         if is_mouse_button_pressed(MouseButton::Left){
@@ -427,6 +499,7 @@ async fn main() {
                                 1 => Some(KeyCode::Key2),
                                 2 => Some(KeyCode::Key3),
                                 3 => Some(KeyCode::Key4),
+                                4 => Some(KeyCode::Key5),
                                 _ => None,
                             };
                             if let Some(k) = key {
@@ -445,6 +518,11 @@ async fn main() {
                     player_pos = vec2(WORLD_W / 2.0, WORLD_H - 60.0);
                     player_angle = -PI / 2.0;
                     asteroid_mgr.start_next_wave(WORLD_W);
+                    if boss_mgr.on_wave_start(asteroid_mgr.wave, WORLD_W, &mut asteroid_mgr.uuid){
+                        asteroid_mgr.items.clear();
+                    }
+                    wave_start_score = score;
+                    wave_start_money = money;
                     state = GameState::Playing;
                 }
             }
@@ -459,10 +537,10 @@ async fn main() {
                 let menu_btn = Rect::new(cx - 110.0, cy + 45.0, 220.0, 42.0);
 
                 if is_mouse_button_pressed(MouseButton::Left) && menu_btn.contains(vp.to_world_pos(vec2(mouse_position().0, mouse_position().1))){
-                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut asteroid_mgr, &mut is_charging, &mut charge_time);
+                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut wave_start_score, &mut wave_start_money, &mut asteroid_mgr, &mut boss_mgr, &mut is_charging, &mut charge_time,);
                     state = GameState::StartMenu;
                 }else if is_key_pressed(KeyCode::Space){
-                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut asteroid_mgr, &mut is_charging, &mut charge_time);
+                    restart_wave(&mut player_pos, &mut player_angle, &mut score, &mut money, wave_start_score, wave_start_money, &mut asteroid_mgr, &mut boss_mgr, &mut weapon_sys, &mut is_charging, &mut charge_time,);
                     state = GameState::Playing;
                 }
             }
@@ -472,7 +550,7 @@ async fn main() {
                 let cy = WORLD_H / 2.0;
                 let menu_btn = Rect::new(cx - 110.0, cy + 65.0, 220.0, 42.0);
                 if is_mouse_button_pressed(MouseButton::Left) && menu_btn.contains(vp.to_world_pos(vec2(mouse_position().0, mouse_position().1))){
-                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut asteroid_mgr, &mut is_charging, &mut charge_time);
+                    reset_run(&mut player_pos, &mut player_angle, &mut stats, &mut weapon_sys, &mut upgrades, &mut shop_page, &mut shop_tab, &mut score, &mut money, &mut wave_start_score, &mut wave_start_money, &mut asteroid_mgr, &mut boss_mgr, &mut is_charging, &mut charge_time,);
                     state = GameState::StartMenu;
                 }
             }
@@ -522,10 +600,12 @@ async fn main() {
 
             for laser in &weapon_sys.lasers {
                 let alpha = (laser.life / laser.max_life).clamp(0.0, 1.0);
-                let s = vp.to_screen_pos(laser.start);
-                let e = vp.to_screen_pos(laser.end);
-                draw_line(s.x, s.y, e.x, e.y, vp.s(laser.width), Color::new(1.0, 0.2, 0.2, alpha));
-                draw_line(s.x, s.y, e.x, e.y, vp.s(laser.width * 0.4), Color::new(1.0, 0.9, 0.7, alpha));
+                for seg_pts in laser.points.windows(2){
+                    let s = vp.to_screen_pos(seg_pts[0]);
+                    let e = vp.to_screen_pos(seg_pts[1]);
+                    draw_line(s.x, s.y, e.x, e.y, vp.s(laser.width), Color::new(1.0, 0.2, 0.2, alpha));
+                    draw_line(s.x, s.y, e.x, e.y, vp.s(laser.width * 0.4), Color::new(1.0, 0.9, 0.7, alpha));
+                }
             }
 
             for proj in &weapon_sys.projectiles {
@@ -534,6 +614,28 @@ async fn main() {
 
             for obs in &asteroid_mgr.items {
                 vp.draw_rect(obs.pos.x, obs.pos.y, asteroid_mgr.size.x, asteroid_mgr.size.y, BROWN);
+            }
+
+            if let Some(boss) = &boss_mgr.active {
+                let boss_color = match boss.kind {
+                    bosses::BossKind::TopBouncer => MAROON,
+                    bosses::BossKind::Rusher => ORANGE,
+                };
+                vp.draw_rect(boss.pos.x, boss.pos.y, boss.size.x, boss.size.y, boss_color);
+                vp.draw_rect_lines(boss.pos.x, boss.pos.y, boss.size.x, boss.size.y, 3.0, WHITE);
+
+                let bar_w = WORLD_W * (2.0 / 3.0);
+                let bar_h = 20.0;
+                let bar_x = (WORLD_W - bar_w) * 0.5;
+                let bar_y = 18.0;
+                let hp_ratio = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
+
+                vp.draw_rect(bar_x, bar_y, bar_w, bar_h, Color::new(0.2, 0.05, 0.05, 0.9));
+                vp.draw_rect(bar_x, bar_y, bar_w * hp_ratio, bar_h, RED);
+                vp.draw_rect_lines(bar_x, bar_y, bar_w, bar_h, 2.5, WHITE);
+                let boss_label = format!("{} ({:.0}/{:.0})", boss.kind.title(), boss.hp.max(0.0), boss.max_hp);
+                let label_dims = vp.measure_text_world(&boss_label, 16.0);
+                vp.draw_text_at(&boss_label, bar_x + (bar_w - label_dims.x) * 0.5, bar_y + 15.0, 16.0, WHITE);
             }
 
             vp.draw_text_at(&format!("Score: {}", score), 20.0, 30.0, 28.0, WHITE);
@@ -551,6 +653,9 @@ async fn main() {
 
         match state {
             GameState::StartMenu => {
+                for a in &menu_asteroids.items {
+                    vp.draw_rect(a.pos.x, a.pos.y, a.size.x, a.size.y, BROWN);
+                }
                 let cx = WORLD_W / 2.0;
                 let cy = WORLD_H / 2.0;
                 let mouse_pos = vp.to_world_pos(vec2(mouse_position().0, mouse_position().1));
@@ -562,6 +667,10 @@ async fn main() {
                 let play_btn = Rect::new(cx - 110.0, cy + 10.0, 220.0, 54.0);
                 vp.draw_rect(play_btn.x, play_btn.y, play_btn.w, play_btn.h, if play_btn.contains(mouse_pos){Color::new(0.15, 0.55, 0.25, 0.95)} else { Color::new(0.1, 0.35, 0.18, 0.9)},);
                 vp.draw_rect_lines(play_btn.x, play_btn.y, play_btn.w, play_btn.h, 3.0, if play_btn.contains(mouse_pos) { GOLD } else { WHITE },);
+
+                let play_txt = "PLAY";
+                let play_dims = vp.measure_text_world(play_txt, 30.0);
+                vp.draw_text_at(play_txt, play_btn.x + (play_btn.w - play_dims.x) * 0.5, play_btn.y + 37.0, 30.0, WHITE);
             }
             GameState::Shop => {
                 let cx = WORLD_W / 2.0;
@@ -617,15 +726,16 @@ async fn main() {
                 } else if shop_tab == 1 {
                     if let Some(inspected_kind) = weapon_sys.inspecting_weapon {
                         if let Some(entry) = weapon_sys.entries.iter().find(|e| e.kind == inspected_kind){
-                            vp.draw_text_at(&format!("{} UPGRADES", entry.name), cx - 245.0, tab_y + 122.0, 20.0, entry.color,);
-                            let mut uy = tab_y + 145.0;
+                            vp.draw_text_at(&format!("{} UPGRADES", entry.name), cx - 245.0, tab_y + 120.0, 20.0, entry.color,);
+                            let row_step = 28.0;
+                            let mut uy = tab_y + 142.0;
                             for upg in &entry.upgrades{
                                 let lvl_text = match upg.max_level {
                                     Some(max) => format!("Lv.{}/{}", upg.level, max),
                                     None => format!("Lv.{}", upg.level),
                                 };
-                                vp.draw_text_at(&format!("{} ({})", upg.name, lvl_text), cx - 245.0, uy, 18.0, upg.color,);
-                                let btn = Rect::new(cx + 150.0, uy - 20.0, 95.0, 26.0);
+                                vp.draw_text_at(&format!("{} ({})", upg.name, lvl_text), cx - 245.0, uy, 17.0, upg.color,);
+                                let btn = Rect::new(cx + 150.0, uy - 16.0, 95.0, 22.0);
                                 let label = if upg.is_maxed() {
                                     "MAX".to_string()
                                 } else {
@@ -633,11 +743,12 @@ async fn main() {
                                 };
                                 vp.draw_rect_lines(btn.x, btn.y, btn.w, btn.h, 2.0, if upg.is_maxed(){GRAY} else if btn.contains(mouse_pos){GOLD}else{WHITE},);
                                 vp.draw_text_at(&label, btn.x + 12.0, btn.y + 18.0, 18.0, if upg.is_maxed() { GRAY} else {GOLD},);
-                                uy += 40.0;
+                                uy += row_step;
                             }
-                            let back_rect = Rect::new(cx - 245.0, tab_y + 275.0, 110.0, 30.0);
+                            let back_y = (uy + 4.0).min(tab_y + box_h - 36.0);
+                            let back_rect = Rect::new(cx - 245.0, back_y, 110.0, 28.0);
                             vp.draw_rect_lines(back_rect.x, back_rect.y, back_rect.w, back_rect.h, 2.0, if back_rect.contains(mouse_pos) {GOLD} else {WHITE},);
-                            vp.draw_text_at("< BACK", back_rect.x + 14.0, back_rect.y + 21.0, 18.0, WHITE,);
+                            vp.draw_text_at("< BACK", back_rect.x + 14.0, back_rect.y + 19.0, 17.0, WHITE,);
                         }
                     }else{
                         let mut y = tab_y + 135.0;
@@ -666,7 +777,7 @@ async fn main() {
                 let cx = WORLD_W / 2.0;
                 let cy = WORLD_H / 2.0;
                 let mouse_pos = vp.to_world_pos(vec2(mouse_position().0, mouse_position().1));
-                let game_over_text = "GAME OVER - Press SPACE to Restart";
+                let game_over_text = "GAME OVER - Press SPACE to Retry Wave";
                 let text_dims = vp.measure_text_world(game_over_text, 30.0);
                 vp.draw_text_at(game_over_text, WORLD_W / 2.0 - text_dims.x / 2.0, WORLD_H / 2.0, 30.0, WHITE,);
 
@@ -681,6 +792,7 @@ async fn main() {
             GameState::Paused => {
                 let cx = WORLD_W / 2.0;
                 let cy = WORLD_H / 2.0;
+                let mouse_pos = vp.to_world_pos(vec2(mouse_position().0, mouse_position().1));
                 vp.draw_rect(0.0, 0.0, WORLD_W, WORLD_H, Color::new(0.0, 0.0, 0.0, 0.55),);
                 let pause_title = "Paused";
                 let title_dims = vp.measure_text_world(pause_title, 40.0);
@@ -688,6 +800,13 @@ async fn main() {
                 let resume_hint = "Press ESC to Resume";
                 let hint_dims = vp.measure_text_world(resume_hint, 26.0);
                 vp.draw_text_at(resume_hint, cx - hint_dims.x / 2.0, cy + 25.0, 26.0, LIGHTGRAY,);
+
+                let menu_btn = Rect::new(cx - 110.0, cy + 65.0, 220.0, 42.0);
+                vp.draw_rect(menu_btn.x, menu_btn.y, menu_btn.w, menu_btn.h, if menu_btn.contains(mouse_pos){Color::new(0.2, 0.35, 0.6, 0.95)} else { Color::new(0.1, 0.1, 0.2, 0.9)},);
+                vp.draw_rect_lines(menu_btn.x, menu_btn.y, menu_btn.w, menu_btn.h, 2.0, if menu_btn.contains(mouse_pos) { GOLD } else { WHITE },);
+                let menu_text = "MAIN MENU";
+                let menu_dims = vp.measure_text_world(menu_text, 22.0);
+                vp.draw_text_at(menu_text, menu_btn.x + (menu_btn.w - menu_dims.x) * 0.5, menu_btn.y + 28.0, 22.0, WHITE,);
             }
         }
         next_frame().await;

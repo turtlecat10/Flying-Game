@@ -112,7 +112,7 @@ impl AsteroidManager {
         let bouncing = self.is_bouncing_wave();
         let obs_size = self.size;
         for obs in self.items.iter_mut() {
-            if bouncing {
+            if bouncing || obs.vel.x.abs() > 0.1 {
                 Self::bounce_one(obs, obs_size, world_w, world_h, delta);
             }else{
                 obs.pos.y += obs.vel.y * delta;
@@ -127,5 +127,65 @@ impl AsteroidManager {
 
     pub fn positions(&self) -> Vec<Vec2> {
         self.items.iter().map(|o| o.pos).collect()
+    }
+}
+
+pub struct MenuAsteroid {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub size: Vec2,
+}
+
+pub struct MenuAsteroidSpawner {
+    pub items: Vec<MenuAsteroid>,
+    pub timer: f32,
+    pub interval: f32,
+    pub obs_size: Vec2,
+}
+
+impl MenuAsteroidSpawner {
+    pub fn new(obs_size: Vec2) -> Self {
+        Self {
+            items: Vec::new(),
+            timer: 0.5,
+            interval: 3.0,
+            obs_size,
+        }
+    }
+
+    pub fn update(&mut self, delta: f32, world_w: f32, world_h: f32){
+        self.timer -= delta;
+        if self.timer <= 0.0 {
+            self.timer = self.interval;
+            let count = rand::gen_range(2, 4);
+            for _ in 0..count {
+                let from_left = rand::gen_range(0, 2) == 0;
+                let speed = rand::gen_range(160.0, 280.0);
+                let y = rand::gen_range(40.0, (world_h - 40.0 - self.obs_size.y).max(60.0));
+                let vy = rand::gen_range(-35.0, 35.0);
+                let (x, vx) = if from_left {
+                    (-self.obs_size.x - 10.0, speed)
+                } else {
+                    (world_w + 10.0, -speed)
+                };
+                self.items.push(MenuAsteroid {
+                    pos: vec2(x, y),
+                    vel: vec2(vx, vy),
+                    size: self.obs_size,
+                });
+            }
+        }
+
+        for a in self.items.iter_mut() {
+            a.pos += a.vel * delta;
+        }
+
+        self.items.retain(|a| {
+            if a.vel.x >= 0.0 {
+                a.pos.x < world_w + 60.0
+            } else {
+                a.pos.x + a.size.x > -60.0
+            }
+        });
     }
 }
